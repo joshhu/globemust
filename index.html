@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>3D 地球儀示範</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background-color: #000;
+    }
+    #globeViz {
+      width: 100vw;
+      height: 100vh;
+    }
+    #loading {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      color: #fff;
+      font-family: Arial, sans-serif;
+      font-size: 24px;
+      z-index: 1000;
+    }
+    #countryInfo {
+      position: absolute;
+      top: 20px;
+      left: 20px;
+      color: #fff;
+      font-family: Arial, sans-serif;
+      font-size: 20px;
+      background: rgba(0, 0, 0, 0.8);
+      padding: 20px 30px;
+      border-radius: 12px;
+      border: 2px solid #ffb6c1;
+      box-shadow: 0 4px 12px rgba(255, 182, 193, 0.3);
+      display: none;
+      z-index: 9999;
+    }
+    .explosion {
+      position: absolute;
+      pointer-events: none;
+      z-index: 1000;
+    }
+    .explosion-particle {
+      position: absolute;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: radial-gradient(circle, #ff6600, #ff3300);
+      animation: explode 0.8s ease-out forwards;
+    }
+    @keyframes explode {
+      0% {
+        transform: translate(0, 0) scale(1);
+        opacity: 1;
+      }
+      100% {
+        transform: translate(var(--tx), var(--ty)) scale(0);
+        opacity: 0;
+      }
+    }
+    .explosion-flash {
+      position: absolute;
+      width: 60px;
+      height: 60px;
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(255, 200, 100, 0.9), rgba(255, 100, 0, 0.6), transparent);
+      animation: flash 0.5s ease-out forwards;
+      transform: translate(-50%, -50%);
+    }
+    @keyframes flash {
+      0% {
+        transform: translate(-50%, -50%) scale(0.2);
+        opacity: 1;
+      }
+      50% {
+        transform: translate(-50%, -50%) scale(1.5);
+        opacity: 0.8;
+      }
+      100% {
+        transform: translate(-50%, -50%) scale(2.5);
+        opacity: 0;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="loading">載入地球儀中...</div>
+  <div id="countryInfo"></div>
+  <div id="globeViz"></div>
+  
+  <script src="https://unpkg.com/globe.gl"></script>
+  <script src="https://unpkg.com/topojson-client@3"></script>
+  <script>
+    // 建立地球儀
+    const world = Globe()
+      .globeImageUrl('https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg')
+      .bumpImageUrl('https://unpkg.com/three-globe/example/img/earth-topology.png')
+      .backgroundImageUrl('https://unpkg.com/three-globe/example/img/night-sky.png')
+      (document.getElementById('globeViz'));
+
+    // 自動旋轉
+    world.controls().autoRotate = true;
+    world.controls().autoRotateSpeed = 0.5;
+
+    // 追蹤選中的國家
+    let selectedCountry = null;
+
+    // 創建爆炸音效（使用 Web Audio API）
+    function playExplosionSound() {
+      const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+      
+      // 創建主爆炸音（低頻轟鳴）
+      const oscillator1 = audioContext.createOscillator();
+      const gainNode1 = audioContext.createGain();
+      
+      oscillator1.type = 'sawtooth';
+      oscillator1.frequency.setValueAtTime(100, audioContext.currentTime);
+      oscillator1.frequency.exponentialRampToValueAtTime(40, audioContext.currentTime + 0.5);
+      
+      gainNode1.gain.setValueAtTime(0.3, audioContext.currentTime);
+      gainNode1.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.5);
+      
+      oscillator1.connect(gainNode1);
+      gainNode1.connect(audioContext.destination);
+      
+      // 創建衝擊波音（高頻爆裂）
+      const oscillator2 = audioContext.createOscillator();
+      const gainNode2 = audioContext.createGain();
+      
+      oscillator2.type = 'square';
+      oscillator2.frequency.setValueAtTime(800, audioContext.currentTime);
+      oscillator2.frequency.exponentialRampToValueAtTime(100, audioContext.currentTime + 0.1);
+      
+      gainNode2.gain.setValueAtTime(0.2, audioContext.currentTime);
+      gainNode2.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.1);
+      
+      oscillator2.connect(gainNode2);
+      gainNode2.connect(audioContext.destination);
+      
+      // 播放音效
+      oscillator1.start(audioContext.currentTime);
+      oscillator1.stop(audioContext.currentTime + 0.5);
+      oscillator2.start(audioContext.currentTime);
+      oscillator2.stop(audioContext.currentTime + 0.1);
+    }
+
+    // 創建爆炸視覺效果
+    function createExplosion(x, y) {
+      const container = document.createElement('div');
+      container.className = 'explosion';
+      container.style.left = x + 'px';
+      container.style.top = y + 'px';
+      document.body.appendChild(container);
+
+      // 創建閃光
+      const flash = document.createElement('div');
+      flash.className = 'explosion-flash';
+      container.appendChild(flash);
+
+      // 創建粒子
+      const particleCount = 25;
+      for (let i = 0; i < particleCount; i++) {
+        const particle = document.createElement('div');
+        particle.className = 'explosion-particle';
+        
+        // 隨機方向和距離
+        const angle = (Math.PI * 2 * i) / particleCount;
+        const distance = 60 + Math.random() * 40;
+        const tx = Math.cos(angle) * distance;
+        const ty = Math.sin(angle) * distance;
+        
+        particle.style.setProperty('--tx', tx + 'px');
+        particle.style.setProperty('--ty', ty + 'px');
+        particle.style.left = '0px';
+        particle.style.top = '0px';
+        
+        // 隨機延遲
+        particle.style.animationDelay = (Math.random() * 0.1) + 's';
+        
+        container.appendChild(particle);
+      }
+
+      // 移除爆炸效果
+      setTimeout(() => {
+        document.body.removeChild(container);
+      }, 1000);
+    }
+
+    // 國家中文名稱和首都對照表（部分常見國家）
+    const countryData = {
+      'China': { name: '中國', capital: '北京' },
+      'United States of America': { name: '美國', capital: '華盛頓特區' },
+      'Japan': { name: '日本', capital: '東京' },
+      'South Korea': { name: '南韓', capital: '首爾' },
+      'Taiwan': { name: '台灣', capital: '台北' },
+      'United Kingdom': { name: '英國', capital: '倫敦' },
+      'France': { name: '法國', capital: '巴黎' },
+      'Germany': { name: '德國', capital: '柏林' },
+      'Italy': { name: '義大利', capital: '羅馬' },
+      'Spain': { name: '西班牙', capital: '馬德里' },
+      'Canada': { name: '加拿大', capital: '渥太華' },
+      'Australia': { name: '澳洲', capital: '坎培拉' },
+      'Brazil': { name: '巴西', capital: '巴西利亞' },
+      'India': { name: '印度', capital: '新德里' },
+      'Russia': { name: '俄羅斯', capital: '莫斯科' },
+      'Mexico': { name: '墨西哥', capital: '墨西哥城' },
+      'Indonesia': { name: '印尼', capital: '雅加達' },
+      'Thailand': { name: '泰國', capital: '曼谷' },
+      'Vietnam': { name: '越南', capital: '河內' },
+      'Philippines': { name: '菲律賓', capital: '馬尼拉' },
+      'Malaysia': { name: '馬來西亞', capital: '吉隆坡' },
+      'Singapore': { name: '新加坡', capital: '新加坡' },
+      'Turkey': { name: '土耳其', capital: '安卡拉' },
+      'Saudi Arabia': { name: '沙烏地阿拉伯', capital: '利雅德' },
+      'Egypt': { name: '埃及', capital: '開羅' },
+      'South Africa': { name: '南非', capital: '普利托利亞' },
+      'Argentina': { name: '阿根廷', capital: '布宜諾斯艾利斯' },
+      'Chile': { name: '智利', capital: '聖地牙哥' },
+      'Colombia': { name: '哥倫比亞', capital: '波哥大' },
+      'Peru': { name: '秘魯', capital: '利馬' },
+      'Netherlands': { name: '荷蘭', capital: '阿姆斯特丹' },
+      'Belgium': { name: '比利時', capital: '布魯塞爾' },
+      'Switzerland': { name: '瑞士', capital: '伯恩' },
+      'Austria': { name: '奧地利', capital: '維也納' },
+      'Sweden': { name: '瑞典', capital: '斯德哥爾摩' },
+      'Norway': { name: '挪威', capital: '奧斯陸' },
+      'Denmark': { name: '丹麥', capital: '哥本哈根' },
+      'Finland': { name: '芬蘭', capital: '赫爾辛基' },
+      'Poland': { name: '波蘭', capital: '華沙' },
+      'Greece': { name: '希臘', capital: '雅典' },
+      'Portugal': { name: '葡萄牙', capital: '里斯本' },
+      'Czech Republic': { name: '捷克', capital: '布拉格' },
+      'Hungary': { name: '匈牙利', capital: '布達佩斯' },
+      'Romania': { name: '羅馬尼亞', capital: '布加勒斯特' },
+      'Ukraine': { name: '烏克蘭', capital: '基輔' },
+      'Pakistan': { name: '巴基斯坦', capital: '伊斯蘭馬巴德' },
+      'Bangladesh': { name: '孟加拉', capital: '達卡' },
+      'Iran': { name: '伊朗', capital: '德黑蘭' },
+      'Iraq': { name: '伊拉克', capital: '巴格達' },
+      'Israel': { name: '以色列', capital: '耶路撒冷' },
+      'New Zealand': { name: '紐西蘭', capital: '威靈頓' },
+      'North Korea': { name: '北韓', capital: '平壤' }
+    };
+
+    // 載入國家界線資料
+    fetch('https://unpkg.com/world-atlas@2/countries-110m.json')
+      .then(res => res.json())
+      .then(countries => {
+        // 將 TopoJSON 轉換為 GeoJSON
+        const countriesGeo = topojson.feature(countries, countries.objects.countries);
+        
+        // 顯示國家界線
+        world
+          .polygonsData(countriesGeo.features)
+          .polygonCapColor(feat => feat === selectedCountry ? 'rgba(255, 182, 193, 0.7)' : 'rgba(0, 0, 0, 0)')
+          .polygonSideColor(feat => feat === selectedCountry ? 'rgba(255, 182, 193, 0.4)' : 'rgba(0, 100, 255, 0.15)')
+          .polygonStrokeColor(feat => feat === selectedCountry ? '#ffb6c1' : '#00ffff')
+          .polygonAltitude(feat => feat === selectedCountry ? 0.05 : 0.01)
+          .onPolygonHover(country => {
+            // 更改滑鼠游標樣式
+            document.body.style.cursor = country ? 'pointer' : 'default';
+          })
+          .onPolygonClick((country, event) => {
+            // 觸發爆炸效果和音效
+            if (event && country) {
+              createExplosion(event.clientX, event.clientY);
+              playExplosionSound();
+            }
+            
+            // 點擊同一個國家則取消選取，否則選取新國家
+            selectedCountry = selectedCountry === country ? null : country;
+            
+            // 更新國家資訊顯示
+            const infoDiv = document.getElementById('countryInfo');
+            if (selectedCountry) {
+              const englishName = selectedCountry.properties.name || '未知國家';
+              const info = countryData[englishName];
+              
+              if (info) {
+                infoDiv.innerHTML = `
+                  <div style="font-size: 24px; font-weight: bold; margin-bottom: 5px;">${info.name}</div>
+                  <div style="font-size: 16px; color: #ffb6c1;">首都：${info.capital}</div>
+                `;
+              } else {
+                infoDiv.innerHTML = `
+                  <div style="font-size: 24px; font-weight: bold; margin-bottom: 5px;">${englishName}</div>
+                  <div style="font-size: 14px; color: #aaa;">（暫無中文資料）</div>
+                `;
+              }
+              infoDiv.style.display = 'block';
+            } else {
+              infoDiv.style.display = 'none';
+            }
+            
+            // 更新顯示
+            world.polygonsData(countriesGeo.features);
+          });
+      });
+
+    // 移除載入提示
+    setTimeout(() => {
+      const loading = document.getElementById('loading');
+      if (loading) loading.style.display = 'none';
+    }, 2000);
+  </script>
+</body>
+</html>
+
